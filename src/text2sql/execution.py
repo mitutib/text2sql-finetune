@@ -24,6 +24,8 @@ class Outcome:
 def run_query(db_path: Path | str, sql: str, timeout: float = 5.0) -> QueryResult:
     # opened read-only: a generated query must never be able to change the database it is judged on
     con = sqlite3.connect(f"file:{Path(db_path)}?mode=ro", uri=True)
+    # some Spider databases hold bytes that are not valid UTF-8
+    con.text_factory = lambda value: value.decode(errors="replace")
     deadline = time.monotonic() + timeout
     con.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
     try:

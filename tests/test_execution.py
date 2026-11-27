@@ -84,3 +84,15 @@ def test_accuracy_is_the_share_of_matches(db):
     ]
     assert accuracy(outcomes) == 0.5
     assert accuracy([]) == 0.0
+
+
+def test_text_that_is_not_valid_utf8_can_still_be_read(tmp_path):
+    path = tmp_path / "names.sqlite"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE player (name TEXT)")
+    con.execute("INSERT INTO player VALUES (CAST(? AS TEXT))", (b"Trey\xe9",))
+    con.commit()
+    con.close()
+    result = run_query(path, "SELECT name FROM player")
+    assert result.error is None
+    assert result.rows[0][0].startswith("Trey")
