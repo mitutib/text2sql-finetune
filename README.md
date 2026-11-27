@@ -41,6 +41,12 @@ python -m text2sql.data data/spider    # sizes, shared databases, broken referen
 
 The archive is not in the repository. Download `spider_data.zip` from the Spider page and unpack it into `data/spider`.
 
+## Prompt
+
+The model is shown the `CREATE TABLE` statements of the database, read from the database itself, followed by the question, and is asked for one query and nothing else. `extract_sql` turns the reply back into a single statement: it drops a code fence or surrounding prose, keeps the first statement, and does not cut at a semicolon inside a string.
+
+The same messages are used for training, with the reference query as the answer, and for evaluation, without it, so the model is tested on exactly the format it was trained on.
+
 ## Run the tests
 
 ```bash
