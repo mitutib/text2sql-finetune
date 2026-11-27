@@ -39,13 +39,25 @@ Three training examples have a reference query that does not run and are dropped
 python -m text2sql.data data/spider    # sizes, shared databases, broken references
 ```
 
-The archive is not in the repository. Download `spider_data.zip` from the Spider page and unpack it into `data/spider`.
+The archive is not in the repository; `python -m text2sql.fetch_data` downloads it, checks its checksum and unpacks the questions and the databases.
 
 ## Prompt
 
 The model is shown the `CREATE TABLE` statements of the database, read from the database itself, followed by the question, and is asked for one query and nothing else. `extract_sql` turns the reply back into a single statement: it drops a code fence or surrounding prose, keeps the first statement, and does not cut at a semicolon inside a string.
 
 The same messages are used for training, with the reference query as the answer, and for evaluation, without it, so the model is tested on exactly the format it was trained on.
+
+## Evaluating a model
+
+```bash
+pip install -e ".[model]"
+python -m text2sql.fetch_data                       # downloads Spider and unpacks what is needed
+python -m text2sql.run_eval --model Qwen/Qwen2.5-Coder-1.5B-Instruct --split dev --out outputs/base-dev.jsonl
+```
+
+The run writes one line per question, with the predicted query, whether it matched and the database error if it did not run, plus a summary that separates queries that returned the wrong rows from queries that did not run at all. Those two kinds of failure call for different fixes, so they are counted apart.
+
+Generation is greedy, so the same model gives the same answers every time.
 
 ## Run the tests
 

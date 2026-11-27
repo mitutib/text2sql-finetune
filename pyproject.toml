@@ -6,6 +6,8 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
+model = ["torch", "transformers", "accelerate"]
+train = ["text2sql[model]", "peft", "datasets", "bitsandbytes"]
 dev = ["pytest", "ruff"]
 
 [build-system]

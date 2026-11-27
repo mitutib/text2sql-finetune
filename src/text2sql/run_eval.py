@@ -1,0 +1,44 @@
+"""Evaluate a model on a Spider split.
+
+Usage: python -m text2sql.run_eval --model Qwen/Qwen2.5-Coder-1.5B-Instruct --split dev --out outputs/base-dev.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from text2sql.data import load_split
+from text2sql.evaluate import evaluate, summarise, write_results
+from text2sql.model import load, make_generate
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--model", required=True)
+    p.add_argument("--adapter", help="LoRA adapter to put on top of the model")
+    p.add_argument("--split", default="dev", choices=["dev", "test"])
+    p.add_argument("--data", type=Path, default=Path("data/spider"))
+    p.add_argument("--limit", type=int, help="score only the first N examples")
+    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--out", type=Path, required=True)
+    args = p.parse_args()
+
+    examples = load_split(args.data, args.split)[: args.limit]
+    model, tokenizer = load(args.model, args.adapter)
+    started = time.monotonic()
+    results = evaluate(examples, args.data, args.split, make_generate(model, tokenizer), args.batch_size)
+    summary = summarise(results) | {
+        "model": args.model,
+        "adapter": args.adapter,
+        "split": args.split,
+        "seconds": round(time.monotonic() - started, 1),
+    }
+    write_results(results, args.out)
+    args.out.with_suffix(".summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(json.dumps(summary, indent=2))
+
+
+if __name__ == "__main__":
+    main()
