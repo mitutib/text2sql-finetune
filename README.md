@@ -21,6 +21,26 @@ A predicted query counts as correct when it returns the same rows as the referen
 
 Known limit: column order has to match the reference, which is stricter than some published evaluations.
 
+## Data
+
+[Spider](https://yale-lily.github.io/spider) is a public set of questions written by people, each with a reference SQL query and a real SQLite database (CC BY-SA 4.0).
+
+| Split | Examples | Databases | Used for |
+|---|---|---|---|
+| train | 8,659 | 146 | fine-tuning, with some databases held out for tuning |
+| dev | 1,034 | 20 | measuring during development |
+| test | 2,147 | 40 | the final number, read once |
+
+No database appears in more than one split. That is the point of the benchmark: the model is judged on schemas it has never seen, so memorising the training databases does not help. `split_by_database` keeps the same rule when part of the training set is held out.
+
+Three training examples have a reference query that does not run and are dropped. Checking the evaluation on the dev set: every reference query matches itself, and answering `SELECT 1` to everything scores 1.1%, the few questions whose answer happens to be the single value 1.
+
+```bash
+python -m text2sql.data data/spider    # sizes, shared databases, broken references
+```
+
+The archive is not in the repository. Download `spider_data.zip` from the Spider page and unpack it into `data/spider`.
+
 ## Run the tests
 
 ```bash
@@ -32,7 +52,7 @@ pytest -q
 ## Roadmap
 
 - [x] execution-based evaluation
-- [ ] data: Spider, with databases at test time that were never seen in training
+- [x] data: Spider, with databases at test time that were never seen in training
 - [ ] baseline: the base model without fine-tuning
 - [ ] fine-tuning with LoRA on a rented GPU
 - [ ] error analysis by query type
