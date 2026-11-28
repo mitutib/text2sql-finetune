@@ -84,19 +84,31 @@ Execution accuracy on the Spider dev set (1,034 questions, 20 databases never se
 | Model | Accuracy | Wrong rows | Did not run |
 |---|---|---|---|
 | Qwen2.5-Coder-1.5B-Instruct, as released | 58.2% | 200 | 232 |
+| + LoRA, rank 16, fine-tuned on Spider train | **66.5%** | 217 | 129 |
 
-Where the base model fails:
+By kind of reference query:
 
-| Reference query | Correct |
-|---|---|
-| single table, no grouping | 324 / 428 (76%) |
-| with `GROUP BY` | 75 / 116 (65%) |
-| nested | 39 / 82 (48%) |
-| with `JOIN` | 164 / 408 (40%) |
+| Reference query | As released | Fine-tuned |
+|---|---|---|
+| single table, no grouping (428) | 76% | 79% |
+| with `GROUP BY` (116) | 65% | 71% |
+| nested (82) | 48% | 65% |
+| with `JOIN` (408) | 40% | 52% |
 
-Of the 232 queries that did not run, 211 name a column that does not exist and 17 a table that does not exist. The model writes valid SQL but does not stick to the schema it was shown, and joins are where that hurts most. That is what fine-tuning has to fix.
+What changed:
 
-The run took 80 seconds on one A40.
+- The base model's main failure was inventing columns: 211 of its queries named a column that does not exist. After fine-tuning that falls to 123. The model sticks to the schema much more often.
+- Joins and nested queries gain the most, which is where the base model was weakest.
+- It is not a pure gain. 163 questions went from wrong to right and 77 went from right to wrong. Queries that run but return the wrong rows did not go down at all (200 to 217), so the remaining errors are mostly about understanding the question, not about the schema.
+
+### The training run
+
+7,623 examples, two epochs, 1,126 steps, 32 minutes on one A40. Validation loss on the held-out training databases was lowest at step 500, near the end of the first epoch (0.198), and drifted up through the second while the training loss kept falling. The saved adapter is the one from step 500, so the second epoch bought nothing.
+
+Two things had to be fixed before the run would fit in 44 GB:
+
+- The loss was computing a score for every vocabulary entry at every position, prompt included. With a vocabulary of about 150,000 that tensor alone took several gigabytes. It is now computed on the answer positions only, which gives the same loss.
+- A fixed batch size has to be small enough for the longest schemas and then wastes the GPU on short ones. Batches are now built to a budget of padded tokens: many short examples together, few long ones.
 
 ## Run the tests
 
@@ -111,7 +123,7 @@ pytest -q
 - [x] execution-based evaluation
 - [x] data: Spider, with databases at test time that were never seen in training
 - [x] baseline: the base model without fine-tuning
-- [ ] fine-tuning with LoRA on a rented GPU
+- [x] fine-tuning with LoRA on a rented GPU
 - [ ] error analysis by query type
 - [ ] experiments tracked in MLflow
 - [ ] quantisation, speed and quality compared
