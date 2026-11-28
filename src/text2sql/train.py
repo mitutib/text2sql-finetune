@@ -104,6 +104,7 @@ def train_loop(
                     best = row["val_loss"]
                     if on_best:
                         on_best(model)
+                print(f"step {step}/{total}  train {row['train_loss']:.4f}  val {row['val_loss']:.4f}", flush=True)
             log.append(row)
     return log
 
