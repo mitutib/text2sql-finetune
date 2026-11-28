@@ -101,6 +101,29 @@ What changed:
 - Joins and nested queries gain the most, which is where the base model was weakest.
 - It is not a pure gain. 163 questions went from wrong to right and 77 went from right to wrong. Queries that run but return the wrong rows did not go down at all (200 to 217), so the remaining errors are mostly about understanding the question, not about the schema.
 
+### Where the remaining errors come from
+
+`python -m text2sql.analyse <results>` runs both queries again and sorts each prediction by how it went wrong.
+
+| Outcome | As released | Fine-tuned |
+|---|---|---|
+| correct | 602 | 688 |
+| did not run | 232 | 129 |
+| different number of rows | 101 | 104 |
+| same shape, different values | 69 | 70 |
+| right rows, columns in another order | 17 | 25 |
+| duplicates kept or dropped | 5 | 12 |
+| other (row order, extra or missing columns) | 8 | 6 |
+
+Looking closer at the fine-tuned model:
+
+- **Right column, wrong table.** Of the 123 queries that fail on a missing column, 102 name a column that does exist in the database, in a different table from the one the query attaches it to. The model knows what it wants and loses track of which alias holds it. The database error says exactly what is wrong, so feeding it back and asking again is the obvious next thing to try.
+- **Wrong set of tables.** Of the 174 queries that return the wrong rows, 78 have a different number of joins from the reference: a table too few or too many.
+- **Values it cannot know.** In 32 the text values in the conditions differ, such as `'French'` where the data says `'France'`. The prompt shows the schema but no data, so the model has to guess how values are written. Showing a few sample rows per table should help.
+- **Stricter than it needs to be.** 25 predictions return the right rows with the columns in another order and are counted as wrong. Counting them would put the fine-tuned model at 69.0%. The headline number stays strict.
+
+Accuracy also varies a lot between databases, from 48 of 120 on `world_1` to 37 of 38 on `employee_hire_evaluation`.
+
 ### The training run
 
 7,623 examples, two epochs, 1,126 steps, 32 minutes on one A40. Validation loss on the held-out training databases was lowest at step 500, near the end of the first epoch (0.198), and drifted up through the second while the training loss kept falling. The saved adapter is the one from step 500, so the second epoch bought nothing.
@@ -124,7 +147,8 @@ pytest -q
 - [x] data: Spider, with databases at test time that were never seen in training
 - [x] baseline: the base model without fine-tuning
 - [x] fine-tuning with LoRA on a rented GPU
-- [ ] error analysis by query type
+- [x] error analysis
+- [ ] retry with the database error; sample rows in the prompt
 - [ ] experiments tracked in MLflow
 - [ ] quantisation, speed and quality compared
 - [ ] serving, and a cost comparison with a large hosted model
