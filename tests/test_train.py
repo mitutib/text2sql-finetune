@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from text2sql.train import batches, lr_at, mask_prompt, pad_batch
+from text2sql.train import batches, lr_at, mask_prompt, pad_batch, token_budget_batches
 
 
 def test_only_the_answer_is_learned():
@@ -67,3 +67,33 @@ def test_loss_on_answer_positions_equals_the_full_loss():
         loss, tokens = answer_loss(model, batch)
     assert loss.item() == pytest.approx(expected.item(), rel=1e-5)
     assert tokens == 5
+
+
+def test_token_budget_batches_cover_every_example_once():
+    lengths = [10, 200, 30, 400, 50, 60, 700, 80]
+    result = token_budget_batches(lengths, max_tokens=800, seed=0)
+    assert sorted(i for b in result for i in b) == list(range(len(lengths)))
+
+
+def test_no_batch_goes_over_the_budget_once_padded():
+    lengths = [10, 200, 30, 400, 50, 60, 700, 80, 390, 410, 15, 25]
+    for batch in token_budget_batches(lengths, max_tokens=800, seed=0):
+        assert len(batch) * max(lengths[i] for i in batch) <= 800
+
+
+def test_short_examples_share_a_batch_and_long_ones_get_few_neighbours():
+    lengths = [10] * 40 + [400] * 4
+    result = token_budget_batches(lengths, max_tokens=800, seed=0)
+    assert max(len(b) for b in result) == 40
+    assert all(len(b) <= 2 for b in result if lengths[b[0]] == 400)
+
+
+def test_an_example_longer_than_the_budget_still_gets_a_batch_of_its_own():
+    result = token_budget_batches([1000, 10, 10], max_tokens=800, seed=0)
+    assert [0] in result
+
+
+def test_token_budget_batches_change_with_the_seed_but_are_reproducible():
+    lengths = [10 + i for i in range(50)]
+    assert token_budget_batches(lengths, 300, seed=0) == token_budget_batches(lengths, 300, seed=0)
+    assert token_budget_batches(lengths, 300, seed=0) != token_budget_batches(lengths, 300, seed=1)

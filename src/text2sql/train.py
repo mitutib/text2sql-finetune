@@ -44,6 +44,28 @@ def batches(n: int, batch_size: int, seed: int) -> list[list[int]]:
     return [order[i : i + batch_size] for i in range(0, n, batch_size)]
 
 
+def token_budget_batches(lengths: list[int], max_tokens: int, seed: int) -> list[list[int]]:
+    """Group examples of similar length so that no padded batch holds more than `max_tokens` tokens.
+
+    Memory during training grows with batch size times the longest example in the batch. A fixed batch
+    size has to be small enough for the longest examples, which wastes the GPU on all the short ones.
+    """
+    rnd = random.Random(seed)
+    order = sorted(range(len(lengths)), key=lambda i: (lengths[i], rnd.random()))
+    result: list[list[int]] = []
+    current: list[int] = []
+    for i in order:
+        # the list is sorted, so the example being added is the longest one in the batch
+        if current and (len(current) + 1) * lengths[i] > max_tokens:
+            result.append(current)
+            current = []
+        current.append(i)
+    if current:
+        result.append(current)
+    rnd.shuffle(result)
+    return result
+
+
 def answer_loss(model, batch):
     """Cross-entropy on the answer tokens only, and how many of them there are.
 
@@ -72,6 +94,7 @@ def train_loop(
     warmup: int,
     eval_every: int,
     on_best=None,
+    max_tokens: int | None = None,
 ) -> list[dict]:
     import torch
 
@@ -79,8 +102,15 @@ def train_loop(
     use_amp = device.type == "cuda"
     trainable = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=peak_lr, weight_decay=0.0)
-    steps_per_epoch = math.ceil(len(train_items) / batch_size)
-    total = steps_per_epoch * epochs
+    train_lengths = [len(ids) for ids, _ in train_items]
+    val_lengths = [len(ids) for ids, _ in val_items]
+
+    def epoch_batches(lengths: list[int], seed: int) -> list[list[int]]:
+        if max_tokens is None:
+            return batches(len(lengths), batch_size, seed)
+        return token_budget_batches(lengths, max_tokens, seed)
+
+    total = sum(len(epoch_batches(train_lengths, epoch)) for epoch in range(epochs))
 
     def to_tensors(items):
         return {k: torch.tensor(v, device=device) for k, v in pad_batch(items, pad_id).items()}
@@ -89,8 +119,8 @@ def train_loop(
     def validation_loss() -> float:
         model.eval()
         loss_sum, token_count = 0.0, 0
-        for start in range(0, len(val_items), batch_size):
-            batch = to_tensors(val_items[start : start + batch_size])
+        for indices in epoch_batches(val_lengths, seed=0):
+            batch = to_tensors([val_items[i] for i in indices])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_amp):
                 loss, tokens = answer_loss(model, batch)
             loss_sum += loss.item() * tokens
@@ -101,7 +131,7 @@ def train_loop(
     log, best, step = [], float("inf"), 0
     model.train()
     for epoch in range(epochs):
-        for indices in batches(len(train_items), batch_size, seed=epoch):
+        for indices in epoch_batches(train_lengths, epoch):
             for group in optimizer.param_groups:
                 group["lr"] = lr_at(step, total, warmup, peak_lr)
             batch = to_tensors([train_items[i] for i in indices])
@@ -149,7 +179,7 @@ def main() -> None:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--data", type=Path, default=Path("data/spider"))
     p.add_argument("--epochs", type=int, default=2)
-    p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--max-tokens", type=int, default=8192, help="padded tokens per batch")
     p.add_argument("--lr", type=float, default=2e-4)
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--max-length", type=int, default=1536)
@@ -196,7 +226,9 @@ def main() -> None:
     print(f"trainable parameters: {trainable:,} of {sum(p.numel() for p in model.parameters()):,}")
 
     args.out.mkdir(parents=True, exist_ok=True)
-    steps = math.ceil(len(train_items) / args.batch_size) * args.epochs
+    lengths = [len(ids) for ids, _ in train_items]
+    steps = sum(len(token_budget_batches(lengths, args.max_tokens, epoch)) for epoch in range(args.epochs))
+    print(f"{steps} steps of at most {args.max_tokens} padded tokens")
     started = time.monotonic()
     log = train_loop(
         model,
@@ -204,7 +236,8 @@ def main() -> None:
         val_items,
         pad_id=tokenizer.pad_token_id,
         epochs=args.epochs,
-        batch_size=args.batch_size,
+        batch_size=0,
+        max_tokens=args.max_tokens,
         peak_lr=args.lr,
         warmup=max(1, steps // 20),
         eval_every=args.eval_every,
@@ -216,7 +249,8 @@ def main() -> None:
         "rank": args.rank,
         "lr": args.lr,
         "epochs": args.epochs,
-        "batch_size": args.batch_size,
+        "max_tokens": args.max_tokens,
+        "steps": steps,
         "train_examples": len(train_items),
         "validation_examples": len(val_items),
         "trainable_parameters": trainable,
