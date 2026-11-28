@@ -59,6 +59,27 @@ The run writes one line per question, with the predicted query, whether it match
 
 Generation is greedy, so the same model gives the same answers every time.
 
+## Results
+
+Execution accuracy on the Spider dev set (1,034 questions, 20 databases never seen in training).
+
+| Model | Accuracy | Wrong rows | Did not run |
+|---|---|---|---|
+| Qwen2.5-Coder-1.5B-Instruct, as released | 58.2% | 200 | 232 |
+
+Where the base model fails:
+
+| Reference query | Correct |
+|---|---|
+| single table, no grouping | 324 / 428 (76%) |
+| with `GROUP BY` | 75 / 116 (65%) |
+| nested | 39 / 82 (48%) |
+| with `JOIN` | 164 / 408 (40%) |
+
+Of the 232 queries that did not run, 211 name a column that does not exist and 17 a table that does not exist. The model writes valid SQL but does not stick to the schema it was shown, and joins are where that hurts most. That is what fine-tuning has to fix.
+
+The run took 80 seconds on one A40.
+
 ## Run the tests
 
 ```bash
@@ -71,7 +92,7 @@ pytest -q
 
 - [x] execution-based evaluation
 - [x] data: Spider, with databases at test time that were never seen in training
-- [ ] baseline: the base model without fine-tuning
+- [x] baseline: the base model without fine-tuning
 - [ ] fine-tuning with LoRA on a rented GPU
 - [ ] error analysis by query type
 - [ ] experiments tracked in MLflow
