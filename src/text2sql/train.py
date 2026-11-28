@@ -44,6 +44,23 @@ def batches(n: int, batch_size: int, seed: int) -> list[list[int]]:
     return [order[i : i + batch_size] for i in range(0, n, batch_size)]
 
 
+def answer_loss(model, batch):
+    """Cross-entropy on the answer tokens only, and how many of them there are.
+
+    The vocabulary projection is the expensive part: one score per vocabulary entry for every position.
+    Running it only where a label exists gives the same loss without building that tensor for the prompt.
+    """
+    import torch
+
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    backbone = getattr(base, base.base_model_prefix)
+    hidden = backbone(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"]).last_hidden_state
+    targets = batch["labels"][:, 1:]
+    wanted = targets != IGNORE
+    logits = base.get_output_embeddings()(hidden[:, :-1][wanted])
+    return torch.nn.functional.cross_entropy(logits.float(), targets[wanted]), int(wanted.sum())
+
+
 def train_loop(
     model,
     train_items: list[tuple[list[int], list[int]]],
@@ -75,8 +92,7 @@ def train_loop(
         for start in range(0, len(val_items), batch_size):
             batch = to_tensors(val_items[start : start + batch_size])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_amp):
-                loss = model(**batch).loss
-            tokens = int((batch["labels"] != IGNORE).sum())
+                loss, tokens = answer_loss(model, batch)
             loss_sum += loss.item() * tokens
             token_count += tokens
         model.train()
@@ -90,7 +106,7 @@ def train_loop(
                 group["lr"] = lr_at(step, total, warmup, peak_lr)
             batch = to_tensors([train_items[i] for i in indices])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_amp):
-                loss = model(**batch).loss
+                loss, _ = answer_loss(model, batch)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, 1.0)
             optimizer.step()

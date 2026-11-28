@@ -50,3 +50,20 @@ def test_the_loop_makes_the_loss_go_down():
     losses = [row["train_loss"] for row in log]
     assert losses[-1] < losses[0] / 5
     assert all("val_loss" in row for row in log if row["step"] % 10 == 0)
+
+
+def test_loss_on_answer_positions_equals_the_full_loss():
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from text2sql.train import answer_loss
+
+    torch.manual_seed(0)
+    config = transformers.GPT2Config(vocab_size=50, n_positions=16, n_embd=32, n_layer=1, n_head=2)
+    model = transformers.GPT2LMHeadModel(config).eval()
+    items = [([1, 2, 3, 4, 5, 6], [-100, -100, -100, 4, 5, 6]), ([7, 8, 9], [-100, 8, 9])]
+    batch = {k: torch.tensor(v) for k, v in pad_batch(items, pad_id=0).items()}
+    with torch.no_grad():
+        expected = model(**batch).loss
+        loss, tokens = answer_loss(model, batch)
+    assert loss.item() == pytest.approx(expected.item(), rel=1e-5)
+    assert tokens == 5
