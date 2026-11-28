@@ -59,6 +59,24 @@ The run writes one line per question, with the predicted query, whether it match
 
 Generation is greedy, so the same model gives the same answers every time.
 
+## Fine-tuning
+
+```bash
+pip install -e ".[train]"
+python -m text2sql.train --model Qwen/Qwen2.5-Coder-1.5B-Instruct --out outputs/lora-1.5b
+python -m text2sql.run_eval --model Qwen/Qwen2.5-Coder-1.5B-Instruct --adapter outputs/lora-1.5b \
+  --split dev --out outputs/lora-1.5b-dev.jsonl
+```
+
+The base model stays frozen and small LoRA matrices are trained on top of its attention and feed-forward layers: under 2% of the parameters at rank 16. The training loop is written out in PyTorch rather than taken from a trainer:
+
+- the loss is computed on the SQL answer only, with the schema and the question masked out, since predicting the prompt is not the task;
+- the learning rate warms up over the first 5% of the steps and then follows a cosine down to zero;
+- gradients are clipped, and on a GPU the forward pass runs in bfloat16;
+- a tenth of the training databases is held out, and the adapter is saved each time the loss on them improves.
+
+That held-out loss is only used to choose the checkpoint. The number that counts is execution accuracy on the dev set, measured afterwards.
+
 ## Results
 
 Execution accuracy on the Spider dev set (1,034 questions, 20 databases never seen in training).
