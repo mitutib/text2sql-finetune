@@ -22,17 +22,19 @@ def main() -> None:
     p.add_argument("--data", type=Path, default=Path("data/spider"))
     p.add_argument("--limit", type=int, help="score only the first N examples")
     p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--retries", type=int, default=0, help="retry a query that fails, showing the error")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
 
     examples = load_split(args.data, args.split)[: args.limit]
     model, tokenizer = load(args.model, args.adapter)
     started = time.monotonic()
-    results = evaluate(examples, args.data, args.split, make_generate(model, tokenizer), args.batch_size)
+    results = evaluate(examples, args.data, args.split, make_generate(model, tokenizer), args.batch_size, args.retries)
     summary = summarise(results) | {
         "model": args.model,
         "adapter": args.adapter,
         "split": args.split,
+        "retries": args.retries,
         "seconds": round(time.monotonic() - started, 1),
     }
     write_results(results, args.out)

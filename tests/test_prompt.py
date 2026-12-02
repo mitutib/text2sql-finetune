@@ -1,4 +1,4 @@
-from text2sql.prompt import build_messages, extract_sql
+from text2sql.prompt import build_messages, extract_sql, with_feedback
 
 SCHEMA = "CREATE TABLE item (id INTEGER PRIMARY KEY, name TEXT)"
 
@@ -46,3 +46,13 @@ def test_leading_explanation_without_a_fence_is_skipped():
 
 def test_reply_without_a_query_is_returned_stripped():
     assert extract_sql("  I cannot answer that.  ") == "I cannot answer that."
+
+
+def test_feedback_shows_the_failed_query_and_the_error():
+    first = build_messages(SCHEMA, "How many items are there?")
+    messages = with_feedback(first, "SELECT count(*) FROM items", "no such table: items")
+    assert messages[: len(first)] == first
+    assert messages[-2] == {"role": "assistant", "content": "SELECT count(*) FROM items"}
+    assert messages[-1]["role"] == "user"
+    assert "no such table: items" in messages[-1]["content"]
+    assert len(first) == 2

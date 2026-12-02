@@ -19,6 +19,14 @@ def build_messages(schema: str, question: str, answer: str | None = None) -> lis
     return messages
 
 
+def with_feedback(messages: list[dict], query: str, error: str) -> list[dict]:
+    """Continue the conversation with the query that failed and the error the database gave."""
+    return messages + [
+        {"role": "assistant", "content": query},
+        {"role": "user", "content": f"Running that query failed with: {error}\nWrite a corrected query."},
+    ]
+
+
 def _first_statement(sql: str) -> str:
     quote = None
     for i, ch in enumerate(sql):

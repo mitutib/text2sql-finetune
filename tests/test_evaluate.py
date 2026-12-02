@@ -77,3 +77,65 @@ def test_results_survive_a_round_trip_to_disk(root, tmp_path):
     write_results(results, path)
     assert read_results(path) == results
     assert json.loads(path.read_text().splitlines()[0])["question"] == "How many items?"
+
+
+def correcting_generate(batch):
+    replies = []
+    for messages in batch:
+        if "no such column: idd" in messages[-1]["content"]:
+            replies.append("SELECT id FROM item")
+        else:
+            replies.extend(fake_generate([messages]))
+    return replies
+
+
+def test_a_query_that_fails_gets_another_attempt_with_the_error(root):
+    results = evaluate(EXAMPLES, root, "dev", correcting_generate, batch_size=2, retries=1)
+    assert [r.match for r in results] == [True, False, True]
+    assert [r.attempts for r in results] == [1, 1, 2]
+    assert results[2].predicted == "SELECT id FROM item"
+
+
+def test_only_queries_that_do_not_run_are_retried(root):
+    seen = []
+
+    def spy(batch):
+        seen.append([m[-1]["content"] for m in batch])
+        return correcting_generate(batch)
+
+    evaluate(EXAMPLES, root, "dev", spy, batch_size=3, retries=1)
+    assert len(seen) == 2
+    assert len(seen[1]) == 1
+    assert "SELECT idd FROM item" not in seen[1][0]
+    assert "no such column: idd" in seen[1][0]
+
+
+def test_retries_stop_after_the_limit(root):
+    calls = []
+
+    def stubborn(batch):
+        calls.append(len(batch))
+        return ["SELECT idd FROM item"] * len(batch)
+
+    results = evaluate(EXAMPLES[2:], root, "dev", stubborn, batch_size=2, retries=2)
+    assert calls == [1, 1, 1]
+    assert results[0].attempts == 3 and results[0].error is not None
+
+
+def test_without_retries_the_model_is_asked_once(root):
+    calls = []
+
+    def spy(batch):
+        calls.append(len(batch))
+        return fake_generate(batch)
+
+    results = evaluate(EXAMPLES, root, "dev", spy, batch_size=3)
+    assert calls == [3]
+    assert all(r.attempts == 1 for r in results)
+
+
+def test_results_written_before_retries_existed_can_still_be_read(tmp_path):
+    path = tmp_path / "old.jsonl"
+    row = {"db_id": "shop", "question": "q", "gold": "g", "predicted": "p", "match": False, "error": None}
+    path.write_text(json.dumps(row) + "\n")
+    assert read_results(path)[0].attempts == 1

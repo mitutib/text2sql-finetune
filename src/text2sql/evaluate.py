@@ -7,8 +7,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from text2sql.data import Example, database_path, schema_text
-from text2sql.execution import execution_match
-from text2sql.prompt import build_messages, extract_sql
+from text2sql.execution import execution_match, run_query
+from text2sql.prompt import build_messages, extract_sql, with_feedback
 
 Generate = Callable[[list[list[dict]]], list[str]]
 
@@ -21,21 +21,42 @@ class Result:
     predicted: str
     match: bool
     error: str | None
+    attempts: int = 1
 
 
-def evaluate(examples: list[Example], root: Path, split: str, generate: Generate, batch_size: int = 16) -> list[Result]:
+def evaluate(
+    examples: list[Example], root: Path, split: str, generate: Generate, batch_size: int = 16, retries: int = 0
+) -> list[Result]:
+    """Score each example; a query that does not run may be retried with the database error, never the answer."""
     schemas: dict[str, str] = {}
     results = []
     for start in range(0, len(examples), batch_size):
         batch = examples[start : start + batch_size]
-        for e in batch:
+        paths = [database_path(root, e.db_id, split) for e in batch]
+        for e, path in zip(batch, paths, strict=True):
             if e.db_id not in schemas:
-                schemas[e.db_id] = schema_text(database_path(root, e.db_id, split))
-        replies = generate([build_messages(schemas[e.db_id], e.question) for e in batch])
-        for e, reply in zip(batch, replies, strict=True):
-            predicted = extract_sql(reply)
-            outcome = execution_match(database_path(root, e.db_id, split), predicted, e.query, timeout=30)
-            results.append(Result(e.db_id, e.question, e.query, predicted, outcome.match, outcome.error))
+                schemas[e.db_id] = schema_text(path)
+        conversations = [build_messages(schemas[e.db_id], e.question) for e in batch]
+        predicted = [""] * len(batch)
+        attempts = [0] * len(batch)
+        todo = list(range(len(batch)))
+        for attempt in range(retries + 1):
+            replies = generate([conversations[i] for i in todo])
+            failed = []
+            for i, reply in zip(todo, replies, strict=True):
+                predicted[i] = extract_sql(reply)
+                attempts[i] = attempt + 1
+                if attempt < retries:
+                    error = run_query(paths[i], predicted[i], timeout=30).error
+                    if error:
+                        conversations[i] = with_feedback(conversations[i], predicted[i], error)
+                        failed.append(i)
+            todo = failed
+            if not todo:
+                break
+        for e, path, sql, n in zip(batch, paths, predicted, attempts, strict=True):
+            outcome = execution_match(path, sql, e.query, timeout=30)
+            results.append(Result(e.db_id, e.question, e.query, sql, outcome.match, outcome.error, n))
     return results
 
 
