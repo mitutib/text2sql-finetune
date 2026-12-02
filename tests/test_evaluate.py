@@ -139,3 +139,19 @@ def test_results_written_before_retries_existed_can_still_be_read(tmp_path):
     row = {"db_id": "shop", "question": "q", "gold": "g", "predicted": "p", "match": False, "error": None}
     path.write_text(json.dumps(row) + "\n")
     assert read_results(path)[0].attempts == 1
+
+
+def test_hints_are_added_only_when_asked_for(root):
+    seen = {}
+
+    def spy(hints):
+        def generate(batch):
+            seen.setdefault(hints, []).extend(m[-1]["content"] for m in batch)
+            return ["SELECT nam FROM item"] * len(batch)
+
+        return generate
+
+    for hints in (False, True):
+        evaluate(EXAMPLES[:1], root, "dev", spy(hints), retries=1, hints=hints)
+    assert "item" not in seen[False][1]
+    assert "item" in seen[True][1]

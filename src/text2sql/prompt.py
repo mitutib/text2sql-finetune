@@ -19,11 +19,12 @@ def build_messages(schema: str, question: str, answer: str | None = None) -> lis
     return messages
 
 
-def with_feedback(messages: list[dict], query: str, error: str) -> list[dict]:
+def with_feedback(messages: list[dict], query: str, error: str, hint: str | None = None) -> list[dict]:
     """Continue the conversation with the query that failed and the error the database gave."""
+    note = f"Running that query failed with: {error}\n" + (f"{hint}\n" if hint else "")
     return messages + [
         {"role": "assistant", "content": query},
-        {"role": "user", "content": f"Running that query failed with: {error}\nWrite a corrected query."},
+        {"role": "user", "content": note + "Write a corrected query."},
     ]
 
 

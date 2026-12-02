@@ -56,3 +56,9 @@ def test_feedback_shows_the_failed_query_and_the_error():
     assert messages[-1]["role"] == "user"
     assert "no such table: items" in messages[-1]["content"]
     assert len(first) == 2
+
+
+def test_feedback_can_carry_a_hint():
+    first = build_messages(SCHEMA, "How many items are there?")
+    messages = with_feedback(first, "SELECT T2.name FROM x AS T2", "no such column: T2.name", hint="name is in: item")
+    assert "name is in: item" in messages[-1]["content"]

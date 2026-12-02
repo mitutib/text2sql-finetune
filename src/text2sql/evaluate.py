@@ -8,6 +8,7 @@ from pathlib import Path
 
 from text2sql.data import Example, database_path, schema_text
 from text2sql.execution import execution_match, run_query
+from text2sql.hints import column_hint
 from text2sql.prompt import build_messages, extract_sql, with_feedback
 
 Generate = Callable[[list[list[dict]]], list[str]]
@@ -25,7 +26,13 @@ class Result:
 
 
 def evaluate(
-    examples: list[Example], root: Path, split: str, generate: Generate, batch_size: int = 16, retries: int = 0
+    examples: list[Example],
+    root: Path,
+    split: str,
+    generate: Generate,
+    batch_size: int = 16,
+    retries: int = 0,
+    hints: bool = False,
 ) -> list[Result]:
     """Score each example; a query that does not run may be retried with the database error, never the answer."""
     schemas: dict[str, str] = {}
@@ -49,7 +56,8 @@ def evaluate(
                 if attempt < retries:
                     error = run_query(paths[i], predicted[i], timeout=30).error
                     if error:
-                        conversations[i] = with_feedback(conversations[i], predicted[i], error)
+                        hint = column_hint(paths[i], error) if hints else None
+                        conversations[i] = with_feedback(conversations[i], predicted[i], error, hint)
                         failed.append(i)
             todo = failed
             if not todo:
