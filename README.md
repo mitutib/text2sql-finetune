@@ -43,7 +43,7 @@ The archive is not in the repository; `python -m text2sql.fetch_data` downloads 
 
 ## Prompt
 
-The model is shown the `CREATE TABLE` statements of the database, read from the database itself, followed by the question, and is asked for one query and nothing else. `extract_sql` turns the reply back into a single statement: it drops a code fence or surrounding prose, keeps the first statement, and does not cut at a semicolon inside a string.
+The model is shown the `CREATE TABLE` statements of the database, read from the database itself, followed by the question, and is asked for one query and nothing else. With `--sample-rows N`, the first N rows of each table follow its `CREATE TABLE`. `extract_sql` turns the reply back into a single statement: it drops a code fence or surrounding prose, keeps the first statement, and does not cut at a semicolon inside a string.
 
 The same messages are used for training, with the reference query as the answer, and for evaluation, without it, so the model is tested on exactly the format it was trained on.
 
@@ -146,6 +146,40 @@ All three rows come from the same machine, one after another:
 - Most of the repaired queries now run but return the wrong rows, which is why that column grows. A query that names the wrong table is often wrong in other ways too.
 - The cost is time: about 1.5 times as long over the dev set (217 s to 322 s), all of it spent on the queries that failed.
 
+### Showing a few rows of each table
+
+With `--sample-rows 3` the prompt shows, after each `CREATE TABLE`, the first three rows of that table, with long values cut at 30 characters. The idea was to show the model how values are actually written (`'France'`, not `'French'`). Prompts get longer: the longest training example grows from about 2,200 to 7,100 tokens, so training was run with `--max-length 4096`, which keeps 7,705 of the 7,787 usable examples instead of 7,623. Since the second epoch had bought nothing, this run used one.
+
+```bash
+python -m text2sql.train --model Qwen/Qwen2.5-Coder-1.5B-Instruct --out outputs/lora-1.5b-rows \
+  --epochs 1 --sample-rows 3 --max-length 4096 --max-tokens 7000
+python -m text2sql.run_eval --model Qwen/Qwen2.5-Coder-1.5B-Instruct --adapter outputs/lora-1.5b-rows \
+  --sample-rows 3 --retries 1 --hints --split dev --out outputs/lora-1.5b-rows-dev-retry-hints.jsonl
+```
+
+| Fine-tuned model | Schema only | Schema + 3 rows per table |
+|---|---|---|
+| one attempt | 66.1% | **69.3%** |
+| + one retry with the database error | 67.3% | **70.7%** |
+| + one retry with the error and a hint from the schema | 68.4% | **72.1%** |
+
+By kind of reference query, one attempt:
+
+| Reference query | Schema only | Schema + rows |
+|---|---|---|
+| single table, no grouping (428) | 79% | 82% |
+| with `GROUP BY` (116) | 71% | 73% |
+| nested (82) | 65% | 74% |
+| with `JOIN` (408) | 51% | 54% |
+
+- The gain is not where it was expected. Queries returning wrong values went from 75 to 79, so seeing the rows did not fix the spelling of values.
+- It came from queries that run: those that fail drop from 129 to 100. Seeing real rows seems to help the model tell which table a column belongs to.
+- Again not a pure gain: 102 questions went from wrong to right and 68 from right to wrong.
+- One epoch: lowest validation loss at step 600 of 1,204 (0.193, against 0.198 before), 44 minutes on one A40.
+- The retry and the hint add on top of the rows, about as much as before: 72.1% in all, 14 points above the model as released.
+
+With `transformers` 5.26 and the `kernels` package installed, switching the model between training and evaluation mode fetches kernels from the Hugging Face Hub, which fails without a token once the Hub rate-limits. Training is run with `USE_HUB_KERNELS=0` (and `HF_HUB_OFFLINE=1` once the model is downloaded).
+
 ### The training run
 
 7,623 examples, two epochs, 1,126 steps, 32 minutes on one A40. Validation loss on the held-out training databases was lowest at step 500, near the end of the first epoch (0.198), and drifted up through the second while the training loss kept falling. The saved adapter is the one from step 500, so the second epoch bought nothing.
@@ -171,7 +205,7 @@ pytest -q
 - [x] fine-tuning with LoRA on a rented GPU
 - [x] error analysis
 - [x] retry with the database error, with a hint from the schema
-- [ ] sample rows in the prompt
+- [x] sample rows in the prompt
 - [ ] experiments tracked in MLflow
 - [ ] quantisation, speed and quality compared
 - [ ] serving, and a cost comparison with a large hosted model
