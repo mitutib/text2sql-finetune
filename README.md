@@ -57,7 +57,7 @@ python -m text2sql.run_eval --model Qwen/Qwen2.5-Coder-1.5B-Instruct --split dev
 
 The run writes one line per question, with the predicted query, whether it matched and the database error if it did not run, plus a summary that separates queries that returned the wrong rows from queries that did not run at all. Those two kinds of failure call for different fixes, so they are counted apart.
 
-Generation is greedy, so the same model gives the same answers every time.
+Generation is greedy, so on the same machine and library versions the same model gives the same answers. Across them it does not, quite: the fine-tuned model run again a week later on another A40 with a newer `transformers` changed 76 of its 1,034 queries and scored 66.1% instead of 66.5%. Comparisons below are made within one run.
 
 ## Fine-tuning
 
@@ -124,6 +124,28 @@ Looking closer at the fine-tuned model:
 
 Accuracy also varies a lot between databases, from 48 of 120 on `world_1` to 37 of 38 on `employee_hire_evaluation`.
 
+### Asking again when a query does not run
+
+When a generated query fails, the model gets a second turn: its own query and the error SQLite returned, and it writes the query again. Only the prediction is executed to decide this; the reference query is never looked at, so this is something a deployed system could do too. With `--hints`, the error is followed by a line taken from the schema saying which tables hold the missing column (`Column name is in: singer, stadium.`), or which columns have a similar name.
+
+```bash
+python -m text2sql.run_eval --model Qwen/Qwen2.5-Coder-1.5B-Instruct --adapter outputs/lora-1.5b --split dev --retries 1 --hints --out outputs/lora-1.5b-dev-retry-hints.jsonl
+```
+
+All three rows come from the same machine, one after another:
+
+| Fine-tuned model | Accuracy | Wrong rows | Did not run |
+|---|---|---|---|
+| one attempt | 66.1% | 222 | 129 |
+| + one retry with the database error | 67.3% | 234 | 104 |
+| + one retry with the error and a hint from the schema | **68.4%** | 241 | 86 |
+
+- The error alone gets 25 of the 129 failing queries to run, and 13 of those are right.
+- With the hint, 43 run and 24 are right. Telling the model where the column lives helps more than telling it that it is missing.
+- No correct answer is lost: only failing queries are retried.
+- Most of the repaired queries now run but return the wrong rows, which is why that column grows. A query that names the wrong table is often wrong in other ways too.
+- The cost is time: about 1.5 times as long over the dev set (217 s to 322 s), all of it spent on the queries that failed.
+
 ### The training run
 
 7,623 examples, two epochs, 1,126 steps, 32 minutes on one A40. Validation loss on the held-out training databases was lowest at step 500, near the end of the first epoch (0.198), and drifted up through the second while the training loss kept falling. The saved adapter is the one from step 500, so the second epoch bought nothing.
@@ -148,7 +170,8 @@ pytest -q
 - [x] baseline: the base model without fine-tuning
 - [x] fine-tuning with LoRA on a rented GPU
 - [x] error analysis
-- [ ] retry with the database error; sample rows in the prompt
+- [x] retry with the database error, with a hint from the schema
+- [ ] sample rows in the prompt
 - [ ] experiments tracked in MLflow
 - [ ] quantisation, speed and quality compared
 - [ ] serving, and a cost comparison with a large hosted model
