@@ -215,7 +215,7 @@ def main() -> None:
     )
 
     cuda = torch.cuda.is_available()
-    model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=torch.bfloat16 if cuda else torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16 if cuda else torch.float32)
     model.to("cuda" if cuda else "cpu")
     lora = LoraConfig(
         r=args.rank,

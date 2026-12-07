@@ -10,10 +10,10 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
-METRICS = {"accuracy", "wrong_result", "did_not_run", "best_val_loss", "seconds"}
+METRICS = {"accuracy", "wrong_result", "did_not_run", "best_val_loss", "seconds", "model_gb", "peak_gpu_gb"}
 STEP_METRICS = ("train_loss", "val_loss", "lr")
 # options added later; runs from before them used these values
-DEFAULTS = {"eval": {"retries": 0, "hints": False, "sample_rows": 0}, "train": {"sample_rows": 0}}
+DEFAULTS = {"eval": {"retries": 0, "hints": False, "sample_rows": 0, "quantize": "none"}, "train": {"sample_rows": 0}}
 
 
 @dataclass

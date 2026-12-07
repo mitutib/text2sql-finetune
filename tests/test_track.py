@@ -29,7 +29,7 @@ def test_find_runs_reads_evaluations_and_trainings(tmp_path):
     runs = {r.name: r for r in find_runs(write_outputs(tmp_path), exclude=["smoke*"])}
     assert set(runs) == {"lora-dev", "lora"}
     assert runs["lora-dev"].kind == "eval"
-    assert runs["lora-dev"].params == {"retries": "1", "hints": "False", "sample_rows": "0"}
+    assert runs["lora-dev"].params == {"retries": "1", "hints": "False", "sample_rows": "0", "quantize": "none"}
     assert runs["lora"].kind == "train" and runs["lora"].metrics == {"best_val_loss": 0.19}
     assert [row["step"] for row in runs["lora"].steps] == [1, 2]
 
