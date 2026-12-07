@@ -180,6 +180,27 @@ By kind of reference query, one attempt:
 
 With `transformers` 5.26 and the `kernels` package installed, switching the model between training and evaluation mode fetches kernels from the Hugging Face Hub, which fails without a token once the Hub rate-limits. Training is run with `USE_HUB_KERNELS=0` (and `HF_HUB_OFFLINE=1` once the model is downloaded).
 
+### Smaller weights
+
+For serving, the adapter is folded into the base model (`text2sql.merge`), which gives one standalone model with no extra work per token. That model is then loaded in 16, 8 or 4 bits with bitsandbytes (`--quantize`, NF4 for 4 bits). All three runs are on the dev set with three sample rows, one attempt, on the same A40, one after another:
+
+```bash
+python -m text2sql.merge --model Qwen/Qwen2.5-Coder-1.5B-Instruct --adapter outputs/lora-1.5b-rows --out outputs/merged-rows
+python -m text2sql.run_eval --model outputs/merged-rows --sample-rows 3 --quantize 4bit --out outputs/merged-rows-dev-4bit.jsonl
+```
+
+| Weights | Accuracy | Model in memory | Peak GPU memory | Time over dev |
+|---|---|---|---|---|
+| 16 bits (bfloat16) | 69.1% | 3.09 GB | 6.14 GB | 140 s |
+| 8 bits | 69.0% | 1.78 GB | 6.03 GB | 582 s |
+| 4 bits (NF4) | 68.2% | 1.12 GB | 4.27 GB | 170 s |
+
+- 4 bits takes the weights from 3.1 to 1.1 GB for under one point of accuracy. Underneath, it is more churn than loss: 678 of 1,034 queries are written the same, 33 questions go from wrong to right and 42 from right to wrong.
+- 8 bits keeps the accuracy but is four times slower here: bitsandbytes' 8-bit matrix multiply is built to save memory, not time. For this model it is the wrong trade.
+- Peak memory falls less than the weights do. With batches of 16 long prompts, much of it is the attention cache, which quantising the weights does not touch.
+- Merging changes almost nothing (69.1% against 69.3% with the adapter on top; 979 of 1,034 queries identical, the rest from rounding when the adapter is added to the weights in bfloat16).
+- On a 1.5B model the memory saved hardly matters on an A40. It matters for running it on a small GPU, or on a CPU, which is what the serving step will look at.
+
 ### The training run
 
 7,623 examples, two epochs, 1,126 steps, 32 minutes on one A40. Validation loss on the held-out training databases was lowest at step 500, near the end of the first epoch (0.198), and drifted up through the second while the training loss kept falling. The saved adapter is the one from step 500, so the second epoch bought nothing.
@@ -219,5 +240,5 @@ pytest -q
 - [x] retry with the database error, with a hint from the schema
 - [x] sample rows in the prompt
 - [x] experiments tracked in MLflow
-- [ ] quantisation, speed and quality compared
+- [x] quantisation, speed and quality compared
 - [ ] serving, and a cost comparison with a large hosted model
