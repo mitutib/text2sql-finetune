@@ -49,6 +49,54 @@ def test_schema_text_lists_every_table_as_it_was_created(root):
     assert "CREATE TABLE tag (item_id INTEGER)" in text
 
 
+def test_schema_text_shows_no_rows_unless_asked(root):
+    assert "rows from" not in schema_text(database_path(root, "shop"))
+
+
+@pytest.fixture
+def people(tmp_path):
+    path = tmp_path / "people.sqlite"
+    con = sqlite3.connect(path)
+    con.executescript(
+        "CREATE TABLE person (id INTEGER, name TEXT, country TEXT);"
+        "INSERT INTO person VALUES (1, 'Ana', 'France'), (2, 'Ion', 'Romania'),"
+        " (3, 'Eva', 'Spain'), (4, 'Dan', 'Italy');"
+        "CREATE TABLE empty (id INTEGER);"
+    )
+    con.execute("INSERT INTO person VALUES (5, ?, NULL)", ("x" * 200,))
+    con.commit()
+    con.close()
+    return path
+
+
+def test_schema_text_adds_the_first_rows_under_each_table(people):
+    text = schema_text(people, sample_rows=2)
+    assert "/* 2 rows from person:\nid | name | country\n1 | Ana | France\n2 | Ion | Romania\n*/" in text
+    assert "Spain" not in text
+
+
+def test_schema_text_skips_the_block_for_an_empty_table(people):
+    text = schema_text(people, sample_rows=3)
+    assert "CREATE TABLE empty (id INTEGER)" in text
+    assert "rows from empty" not in text
+
+
+def test_schema_text_shortens_long_values_and_shows_null(people):
+    text = schema_text(people, sample_rows=5)
+    assert "x" * 200 not in text
+    assert "5 | " + "x" * 30 + "... | NULL" in text
+
+
+def test_schema_text_reads_text_that_is_not_valid_utf8(tmp_path):
+    path = tmp_path / "bytes.sqlite"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE t (name TEXT)")
+    con.execute("INSERT INTO t VALUES (CAST(X'4361666ee9' AS TEXT))")
+    con.commit()
+    con.close()
+    assert "Caf" in schema_text(path, sample_rows=1)
+
+
 def test_split_by_database_never_shares_a_database():
     examples = [Example(f"db{i % 10}", "q", "SELECT 1") for i in range(100)]
     train, held_out = split_by_database(examples, held_out_fraction=0.2, seed=0)

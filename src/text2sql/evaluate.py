@@ -33,6 +33,7 @@ def evaluate(
     batch_size: int = 16,
     retries: int = 0,
     hints: bool = False,
+    sample_rows: int = 0,
 ) -> list[Result]:
     """Score each example; a query that does not run may be retried with the database error, never the answer."""
     schemas: dict[str, str] = {}
@@ -42,7 +43,7 @@ def evaluate(
         paths = [database_path(root, e.db_id, split) for e in batch]
         for e, path in zip(batch, paths, strict=True):
             if e.db_id not in schemas:
-                schemas[e.db_id] = schema_text(path)
+                schemas[e.db_id] = schema_text(path, sample_rows)
         conversations = [build_messages(schemas[e.db_id], e.question) for e in batch]
         predicted = [""] * len(batch)
         attempts = [0] * len(batch)

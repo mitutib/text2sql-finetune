@@ -24,6 +24,7 @@ def main() -> None:
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--retries", type=int, default=0, help="retry a query that fails, showing the error")
     p.add_argument("--hints", action="store_true", help="add to the error the tables that hold the missing column")
+    p.add_argument("--sample-rows", type=int, default=0, help="show the first N rows of each table in the prompt")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
 
@@ -32,7 +33,14 @@ def main() -> None:
     started = time.monotonic()
     generate = make_generate(model, tokenizer)
     results = evaluate(
-        examples, args.data, args.split, generate, args.batch_size, retries=args.retries, hints=args.hints
+        examples,
+        args.data,
+        args.split,
+        generate,
+        args.batch_size,
+        retries=args.retries,
+        hints=args.hints,
+        sample_rows=args.sample_rows,
     )
     summary = summarise(results) | {
         "model": args.model,
@@ -40,6 +48,7 @@ def main() -> None:
         "split": args.split,
         "retries": args.retries,
         "hints": args.hints,
+        "sample_rows": args.sample_rows,
         "seconds": round(time.monotonic() - started, 1),
     }
     write_results(results, args.out)

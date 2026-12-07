@@ -25,12 +25,34 @@ def database_path(root: Path, db_id: str, split: str = "train") -> Path:
     return Path(root) / folder / db_id / f"{db_id}.sqlite"
 
 
-def schema_text(db_path: Path) -> str:
-    """The CREATE TABLE statements of a database, which is what the model is shown."""
+def _cell(value, width: int = 30) -> str:
+    text = "NULL" if value is None else " ".join(str(value).split())
+    return text if len(text) <= width else text[:width] + "..."
+
+
+def _sample_block(con: sqlite3.Connection, table: str, n: int) -> str | None:
+    cursor = con.execute(f'SELECT * FROM "{table.replace(chr(34), chr(34) * 2)}" LIMIT {int(n)}')
+    rows = cursor.fetchall()
+    if not rows:
+        return None
+    header = " | ".join(d[0] for d in cursor.description)
+    lines = [" | ".join(_cell(v) for v in row) for row in rows]
+    return f"/* {len(rows)} rows from {table}:\n{header}\n" + "\n".join(lines) + "\n*/"
+
+
+def schema_text(db_path: Path, sample_rows: int = 0) -> str:
+    """The CREATE TABLE statements of a database, optionally each followed by its first few rows."""
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con.text_factory = lambda value: value.decode(errors="replace")
     try:
-        rows = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY name")
-        return "\n\n".join(sql.strip() for (sql,) in rows)
+        tables = con.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL ORDER BY name"
+        ).fetchall()
+        parts = []
+        for name, sql in tables:
+            block = _sample_block(con, name, sample_rows) if sample_rows > 0 else None
+            parts.append(sql.strip() + (f"\n{block}" if block else ""))
+        return "\n\n".join(parts)
     finally:
         con.close()
 

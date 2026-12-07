@@ -155,7 +155,9 @@ def train_loop(
     return log
 
 
-def encode(tokenizer, examples, root: Path, max_length: int) -> list[tuple[list[int], list[int]]]:
+def encode(
+    tokenizer, examples, root: Path, max_length: int, sample_rows: int = 0
+) -> list[tuple[list[int], list[int]]]:
     from text2sql.data import database_path, schema_text
     from text2sql.prompt import build_messages
 
@@ -163,7 +165,7 @@ def encode(tokenizer, examples, root: Path, max_length: int) -> list[tuple[list[
     items = []
     for e in examples:
         if e.db_id not in schemas:
-            schemas[e.db_id] = schema_text(database_path(root, e.db_id))
+            schemas[e.db_id] = schema_text(database_path(root, e.db_id), sample_rows)
         messages = build_messages(schemas[e.db_id], e.question)
         prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         prompt_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
@@ -184,6 +186,7 @@ def main() -> None:
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--max-length", type=int, default=1536)
     p.add_argument("--eval-every", type=int, default=100)
+    p.add_argument("--sample-rows", type=int, default=0, help="show the first N rows of each table in the prompt")
     p.add_argument("--limit", type=int, help="train on the first N examples only")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
@@ -204,8 +207,8 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.model)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    train_items = encode(tokenizer, train, args.data, args.max_length)
-    val_items = encode(tokenizer, val, args.data, args.max_length)
+    train_items = encode(tokenizer, train, args.data, args.max_length, args.sample_rows)
+    val_items = encode(tokenizer, val, args.data, args.max_length, args.sample_rows)
     print(
         f"train {len(train_items)} of {len(train)}, validation {len(val_items)} of {len(val)}, "
         f"broken references dropped {len(dropped)}"
@@ -249,6 +252,7 @@ def main() -> None:
         "rank": args.rank,
         "lr": args.lr,
         "epochs": args.epochs,
+        "sample_rows": args.sample_rows,
         "max_tokens": args.max_tokens,
         "steps": steps,
         "train_examples": len(train_items),

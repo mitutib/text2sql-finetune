@@ -55,6 +55,19 @@ def test_the_model_is_shown_the_schema_of_the_right_database(root):
     assert seen[0][-1]["role"] == "user"
 
 
+def test_sample_rows_reach_the_prompt_only_when_asked(root):
+    seen = []
+
+    def spy(batch):
+        seen.extend(batch)
+        return ["SELECT 1"] * len(batch)
+
+    evaluate(EXAMPLES[:1], root, "dev", spy)
+    evaluate(EXAMPLES[:1], root, "dev", spy, sample_rows=2)
+    assert "rows from item" not in seen[0][-1]["content"]
+    assert "/* 2 rows from item:\nid | name\n1 | a\n2 | b\n*/" in seen[1][-1]["content"]
+
+
 def test_batches_cover_every_example_once(root):
     sizes = []
 
