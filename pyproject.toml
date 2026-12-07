@@ -8,6 +8,7 @@ dependencies = []
 [project.optional-dependencies]
 model = ["torch", "transformers", "accelerate"]
 train = ["text2sql[model]", "peft", "datasets", "bitsandbytes"]
+track = ["mlflow"]
 dev = ["pytest", "ruff"]
 
 [build-system]

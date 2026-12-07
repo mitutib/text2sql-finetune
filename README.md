@@ -189,6 +189,18 @@ Two things had to be fixed before the run would fit in 44 GB:
 - The loss was computing a score for every vocabulary entry at every position, prompt included. With a vocabulary of about 150,000 that tensor alone took several gigabytes. It is now computed on the answer positions only, which gives the same loss.
 - A fixed batch size has to be small enough for the longest schemas and then wastes the GPU on short ones. Batches are now built to a budget of padded tokens: many short examples together, few long ones.
 
+## Tracking experiments
+
+Every training and evaluation run already writes a summary next to its outputs. `text2sql.track` reads those summaries and records them in MLflow: the settings as parameters, the results as metrics, and for a training run the loss and learning rate at every step. Runs are matched by the file they came from, so running it again only adds what is new. Training on a rented GPU needs nothing extra: copy `outputs/` back and record it locally.
+
+```bash
+pip install -e ".[track]"
+python -m text2sql.track outputs --exclude "smoke*"
+mlflow server --backend-store-uri sqlite:///mlflow.db --host 127.0.0.1 --port 5050
+```
+
+Options added later (`--retries`, `--hints`, `--sample-rows`) are filled in with the values earlier runs effectively used, so every run can be compared on the same columns.
+
 ## Run the tests
 
 ```bash
@@ -206,6 +218,6 @@ pytest -q
 - [x] error analysis
 - [x] retry with the database error, with a hint from the schema
 - [x] sample rows in the prompt
-- [ ] experiments tracked in MLflow
+- [x] experiments tracked in MLflow
 - [ ] quantisation, speed and quality compared
 - [ ] serving, and a cost comparison with a large hosted model
