@@ -201,6 +201,44 @@ python -m text2sql.run_eval --model outputs/merged-rows --sample-rows 3 --quanti
 - Merging changes almost nothing (69.1% against 69.3% with the adapter on top; 979 of 1,034 queries identical, the rest from rounding when the adapter is added to the weights in bfloat16).
 - On a 1.5B model the memory saved hardly matters on an A40. It matters for running it on a small GPU, or on a CPU, which is what the serving step will look at.
 
+### Serving
+
+`text2sql.serve` puts the model behind an HTTP API. A request names a question and a database; the answer is the query, the rows it returns, and the error if it failed. A query that fails is retried once with the error and a hint from the schema. The database is opened read-only, so a generated `DELETE` is refused by SQLite, and only names of databases that exist are accepted.
+
+```bash
+pip install -e ".[serve]"
+python -m text2sql.serve --model outputs/merged-rows --quantize 4bit --databases data/spider/database
+curl -s localhost:8000/sql -H 'content-type: application/json' \
+  -d '{"question": "How many singers do we have?", "database": "concert_singer"}'
+# {"sql":"SELECT count(*) FROM singer","rows":[[6]],"error":null,"attempts":1,...}
+```
+
+`text2sql.bench` sends dev questions to a running server and measures latency, throughput, accuracy and cost per 1,000 requests at the GPU's hourly price. First 200 dev questions, one A40 at $0.60 an hour:
+
+| Weights | Requests in flight | Accuracy | Latency p50 | Latency p95 | Requests/s | $ per 1,000 |
+|---|---|---|---|---|---|---|
+| 16 bits | 1 | 63.5% | 0.75 s | 2.5 s | 1.03 | 0.16 |
+| 16 bits | 8 | 63.5% | 7.8 s | 17.0 s | 0.90 | 0.19 |
+| 4 bits | 1 | 65.0% | 0.98 s | 3.5 s | 0.73 | 0.23 |
+| 4 bits | 8 | 65.0% | 10.0 s | 23.4 s | 0.68 | 0.24 |
+
+- One request at a time is about 1 per second. The same GPU scoring the dev set in batches of 16 managed 7.4 per second, which is $0.02 per 1,000. Serving one request at a time throws most of the GPU away.
+- Eight clients at once do not help: the server runs one request on the model at a time, so they only queue, and latency grows eightfold. The fix is to batch requests that arrive together (a server such as vLLM does this continuously); that is the next step, not this one.
+- 4 bits is slower per request than 16 bits on this GPU: the weights are unpacked on every step. It pays for itself only where memory is the limit.
+- These 200 questions are easier or harder than the dev set as a whole by chance, so accuracy here is for comparing rows, not with the tables above.
+
+What a hosted model would cost for the same traffic, from the average prompt (834 tokens with three sample rows, counted with the Qwen tokenizer) and answer (about 31 tokens), at list prices in December 2026, before any thinking tokens and without prompt caching:
+
+| Model | $ per 1,000 requests |
+|---|---|
+| this model, one request at a time | 0.16 |
+| this model, batched | 0.02 |
+| Claude Haiku 5.5 | about 0.10 |
+| Claude Sonnet 5.5 | about 2.0 |
+| Claude Opus 5.5 | about 4.0 |
+
+The accuracy of the hosted models on Spider was not measured here, so this compares cost only. What it does show: a 1.5B model served one request at a time is not cheaper than the smallest hosted model, and becomes cheaper by a wide margin only with batching.
+
 ### The training run
 
 7,623 examples, two epochs, 1,126 steps, 32 minutes on one A40. Validation loss on the held-out training databases was lowest at step 500, near the end of the first epoch (0.198), and drifted up through the second while the training loss kept falling. The saved adapter is the one from step 500, so the second epoch bought nothing.
@@ -241,4 +279,6 @@ pytest -q
 - [x] sample rows in the prompt
 - [x] experiments tracked in MLflow
 - [x] quantisation, speed and quality compared
-- [ ] serving, and a cost comparison with a large hosted model
+- [x] serving, and a cost comparison with a large hosted model
+- [ ] batching requests in the server (vLLM)
+- [ ] the final number, read once on the test set
