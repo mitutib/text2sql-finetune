@@ -1,10 +1,14 @@
 """Serve the model over HTTP: a question and a database in, a SQL query and its rows out.
 
 Usage: python -m text2sql.serve --model outputs/merged-rows --quantize 4bit --databases data/spider/test_database
+
+With --backend the model runs in another server that speaks the OpenAI chat API (vLLM, for one),
+and this one only builds prompts, runs the queries and retries.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +31,19 @@ class Question(BaseModel):
     database: str = Field(pattern=r"^[A-Za-z0-9_]+$")
 
 
+def remote_generate(client, model: str, max_tokens: int = 256) -> Generate:
+    def generate(batch: list[list[dict]]) -> list[str]:
+        replies = []
+        for messages in batch:
+            body = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": 0}
+            response = client.post("/v1/chat/completions", json=body)
+            response.raise_for_status()
+            replies.append(response.json()["choices"][0]["message"]["content"])
+        return replies
+
+    return generate
+
+
 class Answer(BaseModel):
     sql: str
     rows: list[list] | None
@@ -41,10 +58,12 @@ def create_app(
     sample_rows: int = 3,
     retries: int = 1,
     max_rows: int = 50,
+    serialize: bool = True,
 ) -> FastAPI:
     state: dict = {}
     schemas: dict[str, str] = {}
-    lock = threading.Lock()
+    # a model in this process takes one request at a time; a batching backend wants them all at once
+    lock = threading.Lock() if serialize else contextlib.nullcontext()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -76,7 +95,7 @@ def create_app(
             schemas[q.database] = schema_text(path, sample_rows)
         messages = build_messages(schemas[q.database], q.question)
         for attempt in range(1, retries + 2):
-            # one request at a time on the model; the database work runs outside the lock
+            # the database work runs outside the lock
             with lock:
                 reply = state["generate"]([messages])[0]
             query = extract_sql(reply)
@@ -98,6 +117,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--model", required=True)
     p.add_argument("--quantize", default="none", choices=("none", "8bit", "4bit"))
+    p.add_argument("--backend", help="URL of an OpenAI-compatible server that runs --model, e.g. http://127.0.0.1:8001")
     p.add_argument("--databases", type=Path, required=True)
     p.add_argument("--sample-rows", type=int, default=3)
     p.add_argument("--retries", type=int, default=1)
@@ -106,12 +126,16 @@ def main() -> None:
     args = p.parse_args()
 
     def load_generate() -> Generate:
+        if args.backend:
+            import httpx
+
+            return remote_generate(httpx.Client(base_url=args.backend, timeout=120), args.model)
         from text2sql.model import load, make_generate
 
         model, tokenizer = load(args.model, quantize=args.quantize)
         return make_generate(model, tokenizer)
 
-    app = create_app(load_generate, args.databases, args.sample_rows, args.retries)
+    app = create_app(load_generate, args.databases, args.sample_rows, args.retries, serialize=not args.backend)
     uvicorn.run(app, host=args.host, port=args.port)
 
 

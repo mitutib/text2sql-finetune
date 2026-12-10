@@ -9,7 +9,7 @@ dependencies = []
 model = ["torch", "transformers", "accelerate"]
 train = ["text2sql[model]", "peft", "datasets", "bitsandbytes"]
 track = ["mlflow"]
-serve = ["text2sql[model]", "fastapi", "uvicorn"]
+serve = ["text2sql[model]", "fastapi", "uvicorn", "httpx"]
 dev = ["pytest", "ruff", "fastapi", "httpx"]
 
 [build-system]
