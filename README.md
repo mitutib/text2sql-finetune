@@ -180,6 +180,31 @@ By kind of reference query, one attempt:
 
 With `transformers` 5.26 and the `kernels` package installed, switching the model between training and evaluation mode fetches kernels from the Hugging Face Hub, which fails without a token once the Hub rate-limits. Training is run with `USE_HUB_KERNELS=0` (and `HF_HUB_OFFLINE=1` once the model is downloaded).
 
+### The test set, read once
+
+Everything above was chosen on dev. The configuration that did best there (the adapter trained with sample rows, three rows per table in the prompt, one retry with the error and a hint) was then run once on the test set: 2,147 questions over 40 databases that appear in neither train nor dev.
+
+```bash
+python -m text2sql.run_eval --model Qwen/Qwen2.5-Coder-1.5B-Instruct --adapter outputs/lora-1.5b-rows \
+  --sample-rows 3 --retries 1 --hints --split test --out outputs/lora-1.5b-rows-test-retry-hints.jsonl
+```
+
+| Split | Questions | Accuracy | Wrong rows | Did not run |
+|---|---|---|---|---|
+| dev | 1,034 | 72.1% | 234 | 55 |
+| test | 2,147 | **71.5%** | 501 | 111 |
+
+| Reference query | dev | test |
+|---|---|---|
+| single table, no grouping | 84% (428) | 89% (794) |
+| with `GROUP BY` | 73% (116) | 63% (306) |
+| nested | 77% (82) | 75% (185) |
+| with `JOIN` | 59% (408) | 58% (862) |
+
+- Test is 0.6 points below dev. A dozen choices were made by looking at dev, so some drop was expected; this one is small enough to say the choices were not fitted to dev.
+- The mix differs: test has relatively more joins and grouped queries, and grouped queries do worse there (63% against 73%).
+- 71.5% is the number to quote. Nothing was changed after reading it.
+
 ### Smaller weights
 
 For serving, the adapter is folded into the base model (`text2sql.merge`), which gives one standalone model with no extra work per token. That model is then loaded in 16, 8 or 4 bits with bitsandbytes (`--quantize`, NF4 for 4 bits). All three runs are on the dev set with three sample rows, one attempt, on the same A40, one after another:
@@ -223,21 +248,48 @@ curl -s localhost:8000/sql -H 'content-type: application/json' \
 | 4 bits | 8 | 65.0% | 10.0 s | 23.4 s | 0.68 | 0.24 |
 
 - One request at a time is about 1 per second. The same GPU scoring the dev set in batches of 16 managed 7.4 per second, which is $0.02 per 1,000. Serving one request at a time throws most of the GPU away.
-- Eight clients at once do not help: the server runs one request on the model at a time, so they only queue, and latency grows eightfold. The fix is to batch requests that arrive together (a server such as vLLM does this continuously); that is the next step, not this one.
+- Eight clients at once do not help: the server runs one request on the model at a time, so they only queue, and latency grows eightfold. The fix is to batch requests that arrive together, which is the next section.
 - 4 bits is slower per request than 16 bits on this GPU: the weights are unpacked on every step. It pays for itself only where memory is the limit.
 - These 200 questions are easier or harder than the dev set as a whole by chance, so accuracy here is for comparing rows, not with the tables above.
+
+#### Batching requests with vLLM
+
+With `--backend` the model no longer lives in this process. It runs in a server that speaks the OpenAI chat API and batches continuously: a request that arrives while others are being generated joins them at the next token instead of waiting for them to finish. This API keeps the part that is specific to the task (the prompt, running the query read-only, the retry with a hint) and stops queueing requests in front of the model.
+
+```bash
+pip install vllm   # in its own environment; it pins its own torch
+vllm serve outputs/merged-rows --served-model-name merged-rows --port 8011 --max-model-len 4096
+python -m text2sql.serve --model merged-rows --backend http://127.0.0.1:8011 --databases data/spider/database
+```
+
+Same 200 dev questions, same A40, 16-bit weights, vLLM 0.35:
+
+| Model runs in | Requests in flight | Accuracy | Latency p50 | Latency p95 | Requests/s | $ per 1,000 |
+|---|---|---|---|---|---|---|
+| this process | 1 | 63.5% | 0.75 s | 2.5 s | 1.03 | 0.16 |
+| this process | 8 | 63.5% | 7.8 s | 17.0 s | 0.90 | 0.19 |
+| vLLM | 1 | 62.0% | 0.27 s | 0.83 s | 3.02 | 0.055 |
+| vLLM | 8 | 62.5% | 0.30 s | 0.88 s | 21.2 | 0.008 |
+| vLLM | 32 | 62.5% | 0.41 s | 1.1 s | 48.9 | 0.003 |
+
+- With 32 requests in flight the GPU answers 49 a second, and the median request still takes 0.4 s. Before, 8 in flight meant waiting 7.8 s.
+- Even one request at a time is three times faster than `model.generate`, so not all of the gain is batching.
+- The whole dev set through the API with 32 in flight: 71.9% (72.1% when scored offline with the same retry and hint), 54 requests a second, p95 1.0 s, $0.003 per 1,000. The answers differ on a few questions because the two engines do not round alike.
+- The price per 1,000 assumes the GPU is kept this busy. At one request a second the same server costs what the first row costs; batching only pays when there is traffic to batch.
+- The client and the scoring ran on the same machine as the server, so these are numbers for the server, without a network in between.
 
 What a hosted model would cost for the same traffic, from the average prompt (834 tokens with three sample rows, counted with the Qwen tokenizer) and answer (about 31 tokens), at list prices in December 2026, before any thinking tokens and without prompt caching:
 
 | Model | $ per 1,000 requests |
 |---|---|
 | this model, one request at a time | 0.16 |
-| this model, batched | 0.02 |
+| this model, scored offline in batches of 16 | 0.02 |
+| this model, behind vLLM with 32 requests in flight | 0.003 |
 | Claude Haiku 5.5 | about 0.10 |
 | Claude Sonnet 5.5 | about 2.0 |
 | Claude Opus 5.5 | about 4.0 |
 
-The accuracy of the hosted models on Spider was not measured here, so this compares cost only. What it does show: a 1.5B model served one request at a time is not cheaper than the smallest hosted model, and becomes cheaper by a wide margin only with batching.
+The accuracy of the hosted models on Spider was not measured here, so this compares cost only. What it does show: a 1.5B model served one request at a time is not cheaper than the smallest hosted model, and becomes cheaper by a wide margin only with batching and enough traffic to fill the batches.
 
 ### The training run
 
@@ -280,5 +332,5 @@ pytest -q
 - [x] experiments tracked in MLflow
 - [x] quantisation, speed and quality compared
 - [x] serving, and a cost comparison with a large hosted model
-- [ ] batching requests in the server (vLLM)
-- [ ] the final number, read once on the test set
+- [x] batching requests in the server (vLLM)
+- [x] the final number, read once on the test set
